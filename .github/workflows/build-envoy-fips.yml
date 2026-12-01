@@ -55,7 +55,7 @@ jobs:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/gl-fips-envoy
         run: |
-          VERSION="${VERSION:-$(grep -m1 'VERSION:-' build-envoy-fips.sh | grep -oP '(?<=VERSION:-)[^}]+')}"
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           bash build-envoy-fips.sh
           docker push ghcr.io/${{ github.repository_owner }}/gl-fips-envoy:${VERSION}-amd64
           sleep 3
@@ -106,7 +106,7 @@ jobs:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/gl-fips-envoy
         run: |
-          VERSION="${VERSION:-$(grep -m1 'VERSION:-' build-envoy-fips.sh | grep -oP '(?<=VERSION:-)[^}]+')}"
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           bash build-envoy-fips.sh
           docker push ghcr.io/${{ github.repository_owner }}/gl-fips-envoy:${VERSION}-arm64
           sleep 3
@@ -143,7 +143,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
         run: |
-          VERSION="${VERSION:-$(grep -m1 'VERSION:-' build-envoy-fips.sh | grep -oP '(?<=VERSION:-)[^}]+')}"
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           docker manifest create \
             ghcr.io/${{ github.repository_owner }}/gl-fips-envoy:${VERSION} \
             ghcr.io/${{ github.repository_owner }}/gl-fips-envoy:${VERSION}-amd64 \
@@ -203,7 +203,7 @@ jobs:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           IMAGE_DIGEST: ${{ needs.push-manifest.outputs.image_digest }}
         run: |
-          VERSION="${VERSION:-$(grep -m1 'VERSION:-' build-envoy-fips.sh | grep -oP '(?<=VERSION:-)[^}]+')}"
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           python3 generate-provenance.py \
             --app envoy \
             --version "${VERSION}" \
@@ -217,7 +217,7 @@ jobs:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${VERSION:-$(grep -m1 'VERSION:-' build-envoy-fips.sh | grep -oP '(?<=VERSION:-)[^}]+')}"
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           {
             echo "FIPS-enabled Envoy image v${VERSION}"
             echo ""
