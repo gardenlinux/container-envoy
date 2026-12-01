@@ -39,8 +39,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          VERSION=$(grep -m1 'VERSION:-' build-envoy-fips.sh \
-            | grep -oP '(?<=VERSION:-)[^}]+')
+          VERSION=$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)
           gh release upload "v${VERSION}" \
             --repo "${{ github.repository }}" \
             --clobber \
