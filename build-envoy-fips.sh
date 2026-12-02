@@ -169,7 +169,11 @@ install_syft() {
     chmod +x "${SYFT_BIN}"
 }
 
-{ [ -x "${SYFT_BIN}" ] && "${SYFT_BIN}" version 2>/dev/null | grep -q "${SYFT_VERSION}"; } || install_syft
+if command -v syft &>/dev/null && syft version 2>/dev/null | grep -q "${SYFT_VERSION}"; then
+    cp "$(command -v syft)" "${SYFT_BIN}"
+elif ! { [ -x "${SYFT_BIN}" ] && "${SYFT_BIN}" version 2>/dev/null | grep -q "${SYFT_VERSION}"; }; then
+    install_syft
+fi
 
 # Phase 2: scan the final image for OS packages + language packages.
 # Catalogers are driven by syft.yaml (catalogers.default).
