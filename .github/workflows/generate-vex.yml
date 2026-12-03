@@ -1,0 +1,111 @@
+name: Generate VEX blueprint for Envoy
+
+on:
+  workflow_run:
+    workflows: ["Build FIPS Envoy image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream version to build (e.g. 3.16.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  generate-vex:
+    runs-on: ubuntu-24.04
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Download amd64 SBOM from release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "v${VERSION}" \
+            --repo "${{ github.repository }}" \
+            --pattern "gl-fips-envoy-${VERSION}-amd64.cdx.json" \
+            --dir sbom/
+
+      - name: Download arm64 SBOM from release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "v${VERSION}" \
+            --repo "${{ github.repository }}" \
+            --pattern "gl-fips-envoy-${VERSION}-arm64.cdx.json" \
+            --dir sbom/
+
+      - name: Install grype
+        env:
+          GRYPE_VERSION: '0.122.1'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARCH_GRYPE=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+          gh release download "v${GRYPE_VERSION}" \
+              --repo anchore/grype \
+              --pattern "grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" \
+              --pattern "grype_${GRYPE_VERSION}_checksums.txt" \
+              --dir /tmp/grype-install
+          grep "grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" /tmp/grype-install/grype_${GRYPE_VERSION}_checksums.txt | \
+              (cd /tmp/grype-install && sha256sum -c)
+          tar -xzf "/tmp/grype-install/grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" -C /usr/local/bin grype
+
+      - name: Scan SBOMs with grype
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          grype "sbom:sbom/gl-fips-envoy-${VERSION}-amd64.cdx.json" \
+              --output json \
+              --file /tmp/grype-amd64.json
+          grype "sbom:sbom/gl-fips-envoy-${VERSION}-arm64.cdx.json" \
+              --output json \
+              --file /tmp/grype-arm64.json
+
+      - name: Generate VEX blueprint
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 generate-vex.py \
+            --grype-report /tmp/grype-amd64.json \
+            --grype-report /tmp/grype-arm64.json \
+            --app envoy \
+            --version "${VERSION}" \
+            --repo-owner "${REPO_OWNER}" \
+            --output "/tmp/gl-fips-envoy-${VERSION}.vex.cdx.json"
+
+      - name: Attest VEX
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
+        with:
+          subject-path: /tmp/gl-fips-envoy-${{ steps.version.outputs.version }}.vex.cdx.json
+
+      - name: Attach VEX to release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${VERSION}" \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            "/tmp/gl-fips-envoy-${VERSION}.vex.cdx.json"
