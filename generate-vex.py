@@ -26,6 +26,8 @@ def parse_args():
     p.add_argument("--version", required=True, help="Image version, e.g. 3.16.0")
     p.add_argument("--repo-owner", required=True,
                    help="GitHub repository owner, e.g. gardenlinux")
+    p.add_argument("--digest", required=True,
+                   help="Manifest index digest, e.g. sha256:abc123")
     p.add_argument("--output", required=True, help="Output VEX file path")
     return p.parse_args()
 
@@ -54,16 +56,20 @@ def collect_vulns(grype_reports):
     return vulns
 
 
-def build_vex(app, version, repo_owner, vulns):
-    image_purl = f"pkg:oci/gl-fips-{app}@{version}"
+def build_vex(app, version, repo_owner, digest, vulns):
+    # digest is the immutable identifier; tag is a human-readable qualifier
+    image_purl = (
+        f"pkg:oci/gl-fips-{app}@{digest}"
+        f"?repository_url=ghcr.io/{repo_owner}&tag={version}"
+    )
     image_bom_ref = image_purl
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     vulnerabilities = []
-    for cve_id, meta in sorted(vulns.items()):
+    for vuln_id, meta in sorted(vulns.items()):
         entry = {
-            "bom-ref": cve_id,
-            "id": cve_id,
+            "bom-ref": vuln_id,
+            "id": vuln_id,
             "analysis": {
                 "state": "in_triage",
                 "detail": "Under investigation. No assertion has been made yet.",
@@ -120,7 +126,7 @@ def main():
     args = parse_args()
     vulns = collect_vulns(args.grype_reports)
     print(f"Collected {len(vulns)} unique vulnerabilities from {len(args.grype_reports)} report(s).")
-    doc = build_vex(args.app, args.version, args.repo_owner, vulns)
+    doc = build_vex(args.app, args.version, args.repo_owner, args.digest, vulns)
     with open(args.output, "w") as f:
         json.dump(doc, f, indent=2)
         f.write("\n")
