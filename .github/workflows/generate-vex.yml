@@ -1,0 +1,106 @@
+name: Generate VEX blueprint for Envoy
+
+on:
+  workflow_run:
+    workflows: ["Build FIPS Envoy image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream version to build (e.g. 3.16.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  generate-vex:
+    runs-on: ubuntu-24.04
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514  # v0.2.6
+        with:
+          version: v0.77.0
+
+      - name: Generate VEX per image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          # Discover all image names from release SBOM assets (one entry per amd64 SBOM)
+          IMAGE_NAMES=$(gh release view "v${VERSION}" \
+            --repo "${{ github.repository }}" \
+            --json assets \
+            --jq '[.assets[].name | select(test("-amd64\\.cdx\\.json$")) | gsub("-[0-9]+\\..*$"; "")] | .[]')
+
+          for IMAGE_NAME in ${IMAGE_NAMES}; do
+            echo "--- ${IMAGE_NAME} ---"
+
+            # Fetch manifest index digest from ghcr.io registry API
+            BEARER=$(curl -sf \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${REPO_OWNER}/${IMAGE_NAME}:pull" \
+              -u "token:${GH_TOKEN}" | jq -r '.token')
+            DIGEST=$(curl -sfI \
+              "https://ghcr.io/v2/${REPO_OWNER}/${IMAGE_NAME}/manifests/${VERSION}" \
+              -H "Authorization: Bearer ${BEARER}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+              | grep -i '^docker-content-digest:' | tr -d '[:space:]' | cut -d: -f2-)
+            [ -n "${DIGEST}" ] || { echo "Failed to retrieve digest for ${IMAGE_NAME}"; exit 1; }
+            echo "  digest: ${DIGEST}"
+
+            # Scan both arch images with trivy
+            for ARCH in amd64 arm64; do
+              trivy image \
+                --format json \
+                --output "/tmp/trivy-${IMAGE_NAME}-${ARCH}.json" \
+                --platform "linux/${ARCH}" \
+                --quiet \
+                "ghcr.io/${REPO_OWNER}/${IMAGE_NAME}:${VERSION}"
+            done
+
+            # Strip gl-fips- prefix to get the --app value
+            APP="${IMAGE_NAME#gl-fips-}"
+
+            python3 generate-vex.py \
+              --trivy-report "/tmp/trivy-${IMAGE_NAME}-amd64.json" \
+              --trivy-report "/tmp/trivy-${IMAGE_NAME}-arm64.json" \
+              --app "${APP}" \
+              --version "${VERSION}" \
+              --repo-owner "${REPO_OWNER}" \
+              --digest "${DIGEST}" \
+              --output "/tmp/${IMAGE_NAME}-${VERSION}.vex.cdx.json"
+          done
+
+      - name: Attest VEX files
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
+        with:
+          subject-path: /tmp/gl-fips-*-${{ steps.version.outputs.version }}.vex.cdx.json
+
+      - name: Attach VEX files to release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "v${VERSION}" \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            /tmp/gl-fips-*-${VERSION}.vex.cdx.json
