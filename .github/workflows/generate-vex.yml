@@ -36,20 +36,9 @@ jobs:
           VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Install grype
-        env:
-          GRYPE_VERSION: '0.122.1'
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          ARCH_GRYPE=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-          gh release download "v${GRYPE_VERSION}" \
-              --repo anchore/grype \
-              --pattern "grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" \
-              --pattern "grype_${GRYPE_VERSION}_checksums.txt" \
-              --dir /tmp/grype-install
-          grep "grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" /tmp/grype-install/grype_${GRYPE_VERSION}_checksums.txt | \
-              (cd /tmp/grype-install && sha256sum -c)
-          tar -xzf "/tmp/grype-install/grype_${GRYPE_VERSION}_linux_${ARCH_GRYPE}.tar.gz" -C /usr/local/bin grype
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514  # v0.2.6
+        with:
+          version: v0.77.0
 
       - name: Generate VEX per image
         env:
@@ -78,27 +67,22 @@ jobs:
             [ -n "${DIGEST}" ] || { echo "Failed to retrieve digest for ${IMAGE_NAME}"; exit 1; }
             echo "  digest: ${DIGEST}"
 
-            # Download both arch SBOMs
-            mkdir -p sbom/${IMAGE_NAME}
+            # Scan both arch images with trivy
             for ARCH in amd64 arm64; do
-              gh release download "v${VERSION}" \
-                --repo "${{ github.repository }}" \
-                --pattern "${IMAGE_NAME}-${VERSION}-${ARCH}.cdx.json" \
-                --dir sbom/${IMAGE_NAME}/
+              trivy image \
+                --format json \
+                --output "/tmp/trivy-${IMAGE_NAME}-${ARCH}.json" \
+                --platform "linux/${ARCH}" \
+                --quiet \
+                "ghcr.io/${REPO_OWNER}/${IMAGE_NAME}:${VERSION}"
             done
-
-            # Scan SBOMs with grype
-            grype "sbom:sbom/${IMAGE_NAME}/${IMAGE_NAME}-${VERSION}-amd64.cdx.json" \
-              --output json --file /tmp/grype-${IMAGE_NAME}-amd64.json --quiet
-            grype "sbom:sbom/${IMAGE_NAME}/${IMAGE_NAME}-${VERSION}-arm64.cdx.json" \
-              --output json --file /tmp/grype-${IMAGE_NAME}-arm64.json --quiet
 
             # Strip gl-fips- prefix to get the --app value
             APP="${IMAGE_NAME#gl-fips-}"
 
             python3 generate-vex.py \
-              --grype-report /tmp/grype-${IMAGE_NAME}-amd64.json \
-              --grype-report /tmp/grype-${IMAGE_NAME}-arm64.json \
+              --trivy-report "/tmp/trivy-${IMAGE_NAME}-amd64.json" \
+              --trivy-report "/tmp/trivy-${IMAGE_NAME}-arm64.json" \
               --app "${APP}" \
               --version "${VERSION}" \
               --repo-owner "${REPO_OWNER}" \
