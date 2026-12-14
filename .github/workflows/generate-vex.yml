@@ -67,14 +67,17 @@ jobs:
             [ -n "${DIGEST}" ] || { echo "Failed to retrieve digest for ${IMAGE_NAME}"; exit 1; }
             echo "  digest: ${DIGEST}"
 
-            # Scan both arch images with trivy
+            # Scan both arch SBOMs with trivy
             for ARCH in amd64 arm64; do
-              trivy image \
+              gh release download "v${VERSION}" \
+                --repo "${{ github.repository }}" \
+                --pattern "${IMAGE_NAME}-${VERSION}-${ARCH}.cdx.json" \
+                --dir /tmp/sbom/
+              trivy sbom \
                 --format json \
                 --output "/tmp/trivy-${IMAGE_NAME}-${ARCH}.json" \
-                --platform "linux/${ARCH}" \
                 --quiet \
-                "ghcr.io/${REPO_OWNER}/${IMAGE_NAME}:${VERSION}"
+                "/tmp/sbom/${IMAGE_NAME}-${VERSION}-${ARCH}.cdx.json"
             done
 
             # Strip gl-fips- prefix to get the --app value
