@@ -137,7 +137,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     needs: [build-amd64, build-arm64, push-manifest]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
       id-token: write
@@ -147,38 +147,58 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false
+      - name: Check if release already exists
+        id: check_release
+        env:
+          VERSION: ${{ inputs.version || github.event.inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${VERSION:-$(grep -oP '^VERSION="\${VERSION:-\K[^}]+' build-envoy-fips.sh)}"
+          if gh release view "v${VERSION}" --repo "${{ github.repository }}" &>/dev/null; then
+            echo "Release v${VERSION} already exists, skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        if: steps.check_release.outputs.skip == 'false'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Download amd64 SBOM artifact
+        if: steps.check_release.outputs.skip == 'false'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: sbom-amd64
           path: sbom/
       - name: Download arm64 SBOM artifact
+        if: steps.check_release.outputs.skip == 'false'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           name: sbom-arm64
           path: sbom/
       - name: Attest amd64 image
+        if: steps.check_release.outputs.skip == 'false'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/gl-fips-envoy
           subject-digest: ${{ needs.build-amd64.outputs.image_digest }}
           push-to-registry: true
       - name: Attest arm64 image
+        if: steps.check_release.outputs.skip == 'false'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/gl-fips-envoy
           subject-digest: ${{ needs.build-arm64.outputs.image_digest }}
           push-to-registry: true
       - name: Attest SBOMs
+        if: steps.check_release.outputs.skip == 'false'
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2
         with:
           subject-path: sbom/*.cdx.json
       - name: Generate SLSA provenance
+        if: steps.check_release.outputs.skip == 'false'
         env:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           IMAGE_DIGEST: ${{ needs.push-manifest.outputs.image_digest }}
@@ -193,6 +213,7 @@ jobs:
             --output /tmp/provenance.json
 
       - name: Publish GitHub Release with SBOMs
+        if: steps.check_release.outputs.skip == 'false'
         env:
           VERSION: ${{ inputs.version || github.event.inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -224,11 +245,7 @@ jobs:
           gh release create "v${VERSION}" \
             --repo "${{ github.repository }}" \
             --title "v${VERSION}" \
-            --notes-file /tmp/release-notes.md \
-            || gh release edit "v${VERSION}" \
-                 --repo "${{ github.repository }}" \
-                 --title "v${VERSION}" \
-                 --notes-file /tmp/release-notes.md
+            --notes-file /tmp/release-notes.md
           gh release upload "v${VERSION}" \
             --repo "${{ github.repository }}" \
             --clobber \
