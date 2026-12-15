@@ -265,7 +265,7 @@ jobs:
           gh release create "v${VERSION}" \
             --repo "${{ github.repository }}" \
             --title "v${VERSION}" \
-            --notes-file /tmp/release-notes.md \
+            --notes-file /tmp/release-notes.md
           gh release upload "v${VERSION}" \
             --repo "${{ github.repository }}" \
             --clobber \
